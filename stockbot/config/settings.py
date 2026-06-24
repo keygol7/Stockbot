@@ -55,6 +55,22 @@ class Settings(BaseSettings):
     lookback_bars: int = Field(60, alias="STOCKBOT_LOOKBACK_BARS")
     max_hold_days: int = Field(10, alias="STOCKBOT_MAX_HOLD_DAYS")
 
+    # --- Hedge ratio estimation ---
+    # "ols": static beta from pairs.yaml (recomputed at research time).
+    # "kalman": beta re-estimated every bar by a Kalman filter (more hands-off).
+    hedge_mode: str = Field("ols", alias="STOCKBOT_HEDGE_MODE")
+    # Kalman tuning (only used when hedge_mode == "kalman"):
+    #   delta controls how fast beta adapts (higher = faster, noisier).
+    #   ve is the observation-noise variance (higher = smoother, slower).
+    kalman_delta: float = Field(1e-4, alias="STOCKBOT_KALMAN_DELTA")
+    kalman_ve: float = Field(1e-3, alias="STOCKBOT_KALMAN_VE")
+
+    # --- Pair health (auto-retire a pair whose cointegration breaks) ---
+    # Recompute the rolling cointegration p-value; flatten + stop trading a pair
+    # whose p-value exceeds this. Set <= 0 to disable the live health check.
+    coint_health_pvalue: float = Field(0.10, alias="STOCKBOT_COINT_HEALTH_PVALUE")
+
+
     # --- Storage / logging ---
     data_dir: Path = Field(Path("./data_store"), alias="STOCKBOT_DATA_DIR")
     log_level: str = Field("INFO", alias="STOCKBOT_LOG_LEVEL")
@@ -73,6 +89,12 @@ class Settings(BaseSettings):
             raise ValueError("lookback_bars must be >= 2")
         if self.max_pair_notional > self.max_gross_exposure:
             raise ValueError("max_pair_notional cannot exceed max_gross_exposure")
+        if self.hedge_mode not in ("ols", "kalman"):
+            raise ValueError(f"hedge_mode must be 'ols' or 'kalman', got {self.hedge_mode}")
+        if not (0 < self.kalman_delta < 1):
+            raise ValueError("kalman_delta must be in (0, 1)")
+        if self.kalman_ve <= 0:
+            raise ValueError("kalman_ve must be > 0")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         return self
 

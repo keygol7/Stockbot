@@ -1,0 +1,15 @@
+# Run pair re-research weekly, Sundays at 18:00 US Eastern - market is closed,
+# so the bot is flat-idle and a fresh pairs.yaml is ready for Monday's open.
+# Cointegration relationships drift; weekly is the sweet spot for static-OLS
+# hedge ratios. If you switch to STOCKBOT_HEDGE_MODE=kalman, monthly is fine
+# (change OnCalendar to e.g. "Sun *-*-01..07 18:00").
+
+[Unit]
+Description=Weekly Stockbot pair re-research
+
+[Timer]
+OnCalendar=Sun 18:00 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

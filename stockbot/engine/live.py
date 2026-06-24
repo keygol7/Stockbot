@@ -27,11 +27,12 @@ from stockbot.execution.broker import Broker
 from stockbot.execution.oms import OMS
 from stockbot.monitoring import get_logger
 from stockbot.monitoring.alerts import send_alert
+from stockbot.research.cointegration import engle_granger_test
 from stockbot.research.select_pairs import SelectedPair
 from stockbot.risk.killswitch import KillSwitch
 from stockbot.risk.limits import RiskManager
 from stockbot.risk.sizing import size_pair
-from stockbot.signal.spread import compute_spread, latest_zscore
+from stockbot.signal.hedge import build_signal
 from stockbot.signal.zscore import SignalAction, TargetState, Thresholds, decide
 
 log = get_logger(__name__)
@@ -54,11 +55,15 @@ class Engine:
         self._state = state or EngineState()
         self._thresholds = Thresholds(settings.z_entry, settings.z_exit, settings.z_stop)
         self._state_path = settings.data_dir / "engine_state.json"
+        # Pairs whose cointegration broke this session; no re-entry until restart
+        # (a fresh pairs.yaml from the weekly research run clears the slate).
+        self._retired: set[str] = set()
 
     # --- lifecycle ---
     def start(self) -> None:
         self._state = EngineState.load(self._state_path)
         self.reconcile()
+        self._flatten_orphans()
         account = self._broker.get_account()
         self._kill.start_session(account.equity)
         log.info("engine_started", equity=account.equity, pairs=len(self._pairs))
@@ -69,6 +74,18 @@ class Engine:
         for key, pos in list(self._state.positions.items()):
             if pos.symbol_y not in held or pos.symbol_x not in held:
                 log.warning("reconcile_drop", pair=key, reason="legs not held at broker")
+                self._state.close_pair(key)
+        self._state.save(self._state_path)
+
+    def _flatten_orphans(self) -> None:
+        """Safe reload: flatten any open position whose pair was dropped from the
+        current pairs.yaml. Without this, a weekly re-research that retires a
+        pair would orphan its open position - the engine would stop managing it
+        and never close it."""
+        for key, pos in list(self._state.positions.items()):
+            if key not in self._pairs:
+                log.warning("flatten_orphan", pair=key, reason="not in current pairs.yaml")
+                self._oms.exit_pair(key, pos.symbol_y, pos.symbol_x)
                 self._state.close_pair(key)
         self._state.save(self._state_path)
 
@@ -88,11 +105,9 @@ class Engine:
             sy, sx = pair.symbol_y, pair.symbol_x
             if sy not in recent_closes or sx not in recent_closes:
                 continue
-            spread = compute_spread(
-                recent_closes[sy], recent_closes[sx], pair.beta, pair.intercept
-            )
-            z = latest_zscore(spread, self._s.lookback_bars)
-            if z != z:  # NaN: not enough history
+
+            z, beta = self._signal_for(pair, recent_closes[sy], recent_closes[sx])
+            if z != z:  # NaN: not enough history / warming up
                 continue
 
             pos = self._state.get(key)
@@ -100,31 +115,65 @@ class Engine:
             action = decide(z, current, self._thresholds)
 
             if pos is not None:
-                if action in (SignalAction.EXIT, SignalAction.STOP) or (
-                    pos.holding_days() >= self._s.max_hold_days
-                ):
+                broke = self._cointegration_broke(recent_closes[sy], recent_closes[sx])
+                hit_max_hold = pos.holding_days() >= self._s.max_hold_days
+                if action in (SignalAction.EXIT, SignalAction.STOP) or hit_max_hold or broke:
                     reason = (
-                        "max_hold"
-                        if action is SignalAction.HOLD
-                        else action.value
+                        action.value
+                        if action in (SignalAction.EXIT, SignalAction.STOP)
+                        else ("coint_broke" if broke else "max_hold")
                     )
                     self._oms.exit_pair(key, sy, sx)
                     self._state.close_pair(key)
+                    if broke:
+                        self._retired.add(key)  # no re-entry until restart
                     log.info("closed", pair=key, z=round(z, 2), reason=reason)
+                continue
+
+            if key in self._retired:
                 continue
 
             if action in (SignalAction.ENTER_LONG, SignalAction.ENTER_SHORT):
                 py = float(recent_closes[sy].iloc[-1])
                 px = float(recent_closes[sx].iloc[-1])
-                gross = self._try_open(key, pair, z, py, px, account, gross, stamp)
+                gross = self._try_open(key, pair, z, beta, py, px, account, gross, stamp)
 
         self._state.save(self._state_path)
 
+    def _signal_for(self, pair, py: pd.Series, px: pd.Series) -> tuple[float, float]:
+        """Latest z-score and hedge ratio for a pair under the configured mode."""
+        sig = build_signal(
+            py,
+            px,
+            mode=self._s.hedge_mode,
+            beta=pair.beta,
+            intercept=pair.intercept,
+            lookback=self._s.lookback_bars,
+            delta=self._s.kalman_delta,
+            ve=self._s.kalman_ve,
+        )
+        if len(sig.zscore) == 0:
+            return float("nan"), pair.beta
+        z = float(sig.zscore.iloc[-1])
+        beta = float(sig.beta.iloc[-1])
+        return z, beta
+
+    def _cointegration_broke(self, py: pd.Series, px: pd.Series) -> bool:
+        """Health check: has the pair's cointegration degraded past the limit?
+        Disabled when coint_health_pvalue <= 0."""
+        if self._s.coint_health_pvalue <= 0:
+            return False
+        try:
+            res = engle_granger_test(py, px)
+        except ValueError:
+            return False  # not enough data to judge; leave the position alone
+        return res.coint_pvalue > self._s.coint_health_pvalue
+
     def _try_open(
-        self, key, pair, z, py, px, account, gross, stamp
+        self, key, pair, z, beta, py, px, account, gross, stamp
     ) -> float:
         sy, sx = pair.symbol_y, pair.symbol_x
-        sizing = size_pair(py, px, pair.beta, self._s.max_pair_notional)
+        sizing = size_pair(py, px, beta, self._s.max_pair_notional)
         if sizing is None:
             log.info("skip_unsizable", pair=key)
             return gross

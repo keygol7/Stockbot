@@ -33,6 +33,7 @@ kalman = ["pykalman>=0.9.7"]
 [project.scripts]
 stockbot-research = "stockbot.scripts.run_research:main"
 stockbot-backtest = "stockbot.scripts.run_backtest:main"
+stockbot-compare-hedge = "stockbot.scripts.compare_hedge:main"
 stockbot-paper = "stockbot.scripts.run_paper:main"
 stockbot-live = "stockbot.scripts.run_live:main"
 

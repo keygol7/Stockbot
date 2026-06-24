@@ -59,6 +59,9 @@ def main() -> int:
             max_hold_bars=settings.max_hold_days
             * (1 if args.timeframe == "1Day" else 7),
             bars_per_year=bars_per_year,
+            hedge_mode=settings.hedge_mode,
+            kalman_delta=settings.kalman_delta,
+            kalman_ve=settings.kalman_ve,
         )
         result = backtest_pair(py_test, px_test, cfg)
         m = performance_metrics(result, bars_per_year=bars_per_year)

@@ -1,0 +1,21 @@
+# Oneshot service that rebuilds pairs.yaml and reloads the trading bot.
+# Triggered by stockbot-research.timer (not enabled directly).
+#
+# Install:
+#   sudo cp deploy/stockbot-research.service deploy/stockbot-research.timer \
+#           /etc/systemd/system/
+#   sudo install -m 0755 deploy/weekly_research.sh /opt/stockbot/deploy/weekly_research.sh
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now stockbot-research.timer
+#   systemctl list-timers stockbot-research.timer    # confirm next run
+
+[Unit]
+Description=Stockbot weekly pair re-research
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as root so it can restart the trading unit; the script drops to the
+# stockbot user for the actual research work.
+ExecStart=/opt/stockbot/deploy/weekly_research.sh

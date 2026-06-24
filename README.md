@@ -84,6 +84,48 @@ python -m stockbot.scripts.run_paper --timeframe 1Day --interval 3600
 STOCKBOT_MODE=live python -m stockbot.scripts.run_live   # interactive confirm
 ```
 
+## Hedge ratio: static (OLS) vs dynamic (Kalman)
+
+The hedge ratio β decides how many shares of one leg you trade per share of the
+other to stay market-neutral. Two modes (`STOCKBOT_HEDGE_MODE`):
+
+- **`ols`** (default): β is fixed at research time and written into `pairs.yaml`.
+  Simple and transparent, but β goes stale between research runs — so re-run
+  research **weekly**.
+- **`kalman`**: a Kalman filter re-estimates β **every bar**, so it tracks drift
+  live. More hands-off — you only need to refresh the *pair list* **monthly**.
+  The filter provides the dynamic spread; the z-score is computed with the same
+  rolling standardization as OLS mode, so `z_entry/z_exit/z_stop` mean the same
+  thing in both modes.
+
+Compare them out-of-sample on your own pairs before switching:
+
+```bash
+python -m stockbot.scripts.compare_hedge --timeframe 1Day --delta 1e-4 --ve 1e-3
+```
+
+### Tuning the Kalman filter
+
+What controls how fast β adapts is the **ratio `delta / ve`**, not either alone:
+
+| Knob | Effect | If too high | If too low |
+|---|---|---|---|
+| `STOCKBOT_KALMAN_DELTA` | process noise — how much β is allowed to move per bar | β chases noise; whipsaw trades | β lags real drift (acts stale, like OLS) |
+| `STOCKBOT_KALMAN_VE` | observation noise — how much you smooth each new bar | over-smooths; β reacts slowly | β jumps on every tick |
+
+Practical recipe:
+1. Start at `delta=1e-4`, `ve=1e-3` (the defaults).
+2. Sweep **delta** by orders of magnitude (`1e-5 → 1e-2`) with `compare_hedge`
+   and pick the value with the best **out-of-sample Sharpe**, not the best β
+   chart — the goal is a profitable, stationary spread, not a pretty β.
+3. Sanity-check the resulting z-score is ~unit variance (the thresholds assume
+   it); the test suite asserts this for the defaults.
+4. Higher-frequency bars (`1Hour`) generally want a smaller `delta` (less drift
+   per bar). Re-tune if you change timeframe.
+
+> Note: `ve` is internally scaled by the regressor magnitude, so the same
+> `delta`/`ve` behave consistently across cheap and expensive stocks.
+
 ## Going live safely
 
 - **Paper first, for weeks.** Compare live fills/P&L to backtest expectations.
@@ -104,8 +146,28 @@ Covers the signal state machine, cointegration on synthetic data, risk/PDT/kill
 switch, sizing, OMS + sim-broker idempotency, state persistence, and the
 backtester.
 
-## Deployment
+## Deployment (hands-off)
 
-See `deploy/stockbot.service` for a systemd unit (auto-restart, market-hours
-operation, NTP note). Secrets live in `.env` on the server (`chmod 600`, never
-committed).
+One-shot setup on a fresh Ubuntu server (installs to `/opt/stockbot` under a
+dedicated user, creates the venv, installs the systemd units):
+
+```bash
+sudo bash deploy/bootstrap.sh
+# then: add Alpaca keys to /opt/stockbot/.env, smoke_test, run_research,
+# sudo systemctl enable --now stockbot stockbot-research.timer
+```
+
+What keeps it hands-off:
+
+- **`stockbot.service`** — the trading loop (auto-restart, hardening, NTP note).
+- **`stockbot-research.timer`** — re-runs research weekly (Sun 18:00 ET) and
+  restarts the bot so it reloads the fresh `pairs.yaml`. Driven by
+  `weekly_research.sh`.
+- **Safe reload** — on restart, the engine flattens any open position whose pair
+  was dropped from the new `pairs.yaml`, so re-research can never orphan a trade.
+- **Live cointegration health check** — each tick, a pair whose relationship has
+  broken (rolling Engle-Granger p-value > `STOCKBOT_COINT_HEALTH_PVALUE`) is
+  flattened and retired until the next research run, rather than waiting for the
+  z-stop. Set the threshold to `0` to disable.
+
+Secrets live in `.env` on the server (`chmod 600`, never committed).

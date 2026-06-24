@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from stockbot.signal.spread import compute_spread
+from stockbot.signal.hedge import HedgeMode, build_signal
 from stockbot.signal.zscore import SignalAction, TargetState, Thresholds, decide
 
 
@@ -34,6 +34,11 @@ class BacktestConfig:
     borrow_annual_bps: float = 50.0
     max_hold_bars: int = 0  # 0 = no max-hold exit
     bars_per_year: int = 252
+    # Hedge mode: "ols" uses the static beta/intercept above; "kalman" ignores
+    # them and re-estimates beta every bar.
+    hedge_mode: str = "ols"
+    kalman_delta: float = 1e-4
+    kalman_ve: float = 1e-3
 
 
 @dataclass
@@ -67,7 +72,19 @@ def backtest_pair(
 ) -> BacktestResult:
     aligned = pd.concat([price_y, price_x], axis=1, keys=["y", "x"]).dropna()
     py, px = aligned["y"], aligned["x"]
-    spread = compute_spread(py, px, cfg.beta, cfg.intercept)
+    signal = build_signal(
+        py,
+        px,
+        mode=HedgeMode(cfg.hedge_mode),
+        beta=cfg.beta,
+        intercept=cfg.intercept,
+        lookback=cfg.lookback,
+        delta=cfg.kalman_delta,
+        ve=cfg.kalman_ve,
+    )
+    z_series = signal.zscore.to_numpy()
+    beta_series = signal.beta.to_numpy()
+    warmup = signal.warmup
     n = len(aligned)
 
     equity = np.zeros(n)  # cumulative realized + mark-to-market P&L
@@ -85,7 +102,7 @@ def backtest_pair(
         qy = int(cfg.pair_notional // py.iloc[i])
         if qy < 1:
             return
-        qx = max(1, round(qy * abs(cfg.beta)))
+        qx = max(1, round(qy * abs(beta_series[i])))
         y_buy = target is TargetState.LONG_SPREAD
         entry_py = _slip(py.iloc[i], cfg.slippage_bps, buying=y_buy)
         entry_px = _slip(px.iloc[i], cfg.slippage_bps, buying=not y_buy)
@@ -113,7 +130,7 @@ def backtest_pair(
         state, qty_y, qty_x = TargetState.FLAT, 0, 0
 
     for i in range(n):
-        if i < cfg.lookback:
+        if i < warmup:
             equity[i] = realized
             continue
 
@@ -123,10 +140,7 @@ def backtest_pair(
         elif state is TargetState.SHORT_SPREAD:
             realized -= daily_borrow * qty_y * py.iloc[i]
 
-        window = spread.iloc[i - cfg.lookback + 1 : i + 1]
-        std = window.std(ddof=1)
-        z = (spread.iloc[i] - window.mean()) / std if std and std == std else np.nan
-
+        z = z_series[i]
         action = decide(z, state, cfg.thresholds)
 
         if action in (SignalAction.EXIT, SignalAction.STOP):

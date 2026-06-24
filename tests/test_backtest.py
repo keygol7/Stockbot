@@ -35,6 +35,24 @@ def test_backtest_runs_and_trades():
     assert len(result.equity_curve) == min(len(y), len(x))
 
 
+def test_backtest_runs_in_kalman_mode():
+    y, x = _mean_reverting_pair(beta=1.5)
+    cfg = BacktestConfig(
+        beta=0.0,  # ignored in kalman mode
+        intercept=0.0,
+        thresholds=Thresholds(2.0, 0.5, 3.5),
+        lookback=30,
+        pair_notional=1000.0,
+        hedge_mode="kalman",
+        kalman_delta=1e-4,
+        kalman_ve=1e-3,
+    )
+    result = backtest_pair(y, x, cfg)
+    assert len(result.equity_curve) == min(len(y), len(x))
+    # equity is finite throughout (no NaN/inf leaking from the filter)
+    assert result.equity_curve.notna().all()
+
+
 def test_backtest_costs_reduce_pnl():
     y, x = _mean_reverting_pair(beta=1.5)
     base = BacktestConfig(
