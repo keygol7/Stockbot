@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockbot"
+version = "0.1.0"
+description = "Statistical-arbitrage (pairs trading) bot for US equities"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "alpaca-py>=0.30",
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "statsmodels>=0.14",
+    "pydantic>=2.5",
+    "pydantic-settings>=2.1",
+    "pyyaml>=6.0",
+    "structlog>=24.1",
+    "tenacity>=8.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+    "mypy>=1.9",
+]
+kalman = ["pykalman>=0.9.7"]
+
+[project.scripts]
+stockbot-research = "stockbot.scripts.run_research:main"
+stockbot-backtest = "stockbot.scripts.run_backtest:main"
+stockbot-paper = "stockbot.scripts.run_paper:main"
+stockbot-live = "stockbot.scripts.run_live:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stockbot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

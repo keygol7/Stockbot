@@ -1,0 +1,43 @@
+# systemd unit for the Stockbot paper/live trading loop.
+#
+# Install on your Denver server:
+#   sudo cp deploy/stockbot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now stockbot
+#   journalctl -u stockbot -f          # follow logs
+#
+# IMPORTANT operational notes:
+#   * Time sync: the bot reasons about market hours and bar timestamps. Install
+#     and enable chrony/systemd-timesyncd so the clock is accurate:
+#         sudo timedatectl set-ntp true
+#   * Secrets: keep credentials in /opt/stockbot/.env (chmod 600, owner=stockbot).
+#   * Market hours: this unit runs the loop continuously; the engine simply finds
+#     no fresh bars outside RTH. To hard-gate to market hours instead, drive
+#     start/stop with two systemd timers (OnCalendar=Mon-Fri 09:30 / 16:05
+#     America/New_York) rather than `enable --now`.
+#   * Switch to live ONLY after a sustained successful paper run, by setting
+#     STOCKBOT_MODE=live in the .env and using ExecStart run_live.
+
+[Unit]
+Description=Stockbot pairs-trading engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stockbot
+Group=stockbot
+WorkingDirectory=/opt/stockbot
+EnvironmentFile=/opt/stockbot/.env
+ExecStart=/opt/stockbot/.venv/bin/python -m stockbot.scripts.run_paper --timeframe 1Day --interval 3600
+Restart=on-failure
+RestartSec=30
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/stockbot/data_store
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
